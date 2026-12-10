@@ -26,6 +26,13 @@
         ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #475569; }
     </style>
+<style>
+        /* Tailwind preflight memaksa img max-width:100% sehingga ubin peta Leaflet rusak; perbaiki di sini */
+        #mapCanvas { isolation: isolate; background: #0f172a; }
+        #mapCanvas .leaflet-container, #mapCanvas.leaflet-container { font: inherit; }
+        #mapCanvas img { max-width: none !important; max-height: none !important; }
+        #mapCanvas { cursor: crosshair; }
+    </style>
 </head>
 <body class="bg-slate-900 text-slate-100 min-h-screen p-4 md:p-6 lg:p-8 flex flex-col items-center">
 
@@ -81,6 +88,13 @@
                         <span id="sizeValueDisplay" class="text-xs font-mono bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-bold">65% (Kecil/Kompak)</span>
                     </div>
 
+                    <!-- Mode kompres saja -->
+                    <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-700 bg-slate-900/60 hover:border-amber-500/50 cursor-pointer select-none transition">
+                        <input type="checkbox" id="removeTimestampToggle" class="mt-0.5 w-4 h-4 rounded bg-slate-800 border-slate-600 accent-amber-500 cursor-pointer">
+                        <span class="text-xs text-slate-300 leading-relaxed"><strong class="text-amber-400">🚫 Hilangkan cap waktu</strong> (kompres foto saja). Foto tidak diberi tulisan apa pun, hanya dikompres; data EXIF tetap dipertahankan.</span>
+                    </label>
+
+                    <div id="stampOptions" class="space-y-3 transition">
                     <!-- Slider Ukuran -->
                     <div class="space-y-1">
                         <div class="flex justify-between text-xs text-slate-400">
@@ -113,6 +127,7 @@
                             </button>
                         </div>
                     </div>
+                    </div><!-- /stampOptions -->
                 </div>
 
                 <!-- 3. Pengaturan Kompresi Foto -->
@@ -240,11 +255,28 @@
                         <!-- Koordinat: solusi jika GPS foto hilang / salah -->
                         <div class="bg-slate-900/60 p-2.5 rounded-lg border border-slate-700/70 space-y-2">
                             <label class="text-[11px] text-slate-300 font-semibold block">📍 Koordinat (jika GPS foto hilang / salah):</label>
-                            <input type="text" id="coordInput" value="" placeholder="-8.650000, 115.216667 (salin dari Google Maps)" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-amber-400 font-mono">
+                            <input type="text" id="coordInput" value="" placeholder="-8.650000, 115.216667 atau tempel URL Google Maps" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-amber-400 font-mono">
                             <div class="grid grid-cols-2 gap-2">
                                 <button type="button" id="searchCoordBtn" class="py-2 px-2 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition">🔎 Isi Alamat dari Koordinat</button>
                                 <button type="button" id="useDeviceLocationBtn" class="py-2 px-2 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition">📡 Pakai Lokasi HP Sekarang</button>
                             </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button type="button" id="openMapBtn" class="py-2 px-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-[11px] font-medium transition">🗺️ Pilih di Peta</button>
+                                <button type="button" id="openGoogleMapsBtn" class="py-2 px-2 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition">🌐 Buka Google Maps</button>
+                            </div>
+
+                            <!-- Panel peta pemilih titik -->
+                            <div id="mapPanel" class="hidden space-y-2 pt-1">
+                                <div class="flex gap-2">
+                                    <input type="text" id="mapSearchInput" placeholder="Cari tempat / alamat, atau tempel koordinat..." class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-amber-400">
+                                    <button type="button" id="mapSearchBtn" class="px-3 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition">Cari</button>
+                                </div>
+                                <div id="mapSearchResults" class="hidden space-y-1"></div>
+                                <div id="mapCanvas" class="w-full rounded-lg border border-slate-700 overflow-hidden" style="height:280px"></div>
+                                <p id="mapPickInfo" class="text-[10px] text-slate-400 leading-relaxed">Klik peta atau geser pin untuk memilih titik.</p>
+                                <button type="button" id="mapUseBtn" disabled class="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-900 text-xs font-bold transition">✅ Gunakan Titik Ini</button>
+                            </div>
+
                             <p id="coordStatus" class="text-[10px] text-amber-300 leading-relaxed"></p>
                             <p class="text-[10px] text-slate-500 leading-relaxed">Koordinat yang diisi di sini juga ditulis ke EXIF GPS foto hasil. "Lokasi HP Sekarang" hanya tepat jika Anda masih berada di lokasi pengambilan foto.</p>
                         </div>
@@ -340,6 +372,8 @@
         const reductionBadge = document.getElementById('reductionBadge');
 
         const editTimestampToggle = document.getElementById('editTimestampToggle');
+        const removeTimestampToggle = document.getElementById('removeTimestampToggle');
+        const stampOptions = document.getElementById('stampOptions');
         const inputFormContainer = document.getElementById('inputFormContainer');
         const toggleHint = document.getElementById('toggleHint');
         const resetCurrentPhotoBtn = document.getElementById('resetCurrentPhotoBtn');
@@ -377,6 +411,14 @@
         const useDeviceLocationBtn = document.getElementById('useDeviceLocationBtn');
         const gpsNotice = document.getElementById('gpsNotice');
         const uploadImagesFile = document.getElementById('uploadImagesFile');
+        const openMapBtn = document.getElementById('openMapBtn');
+        const openGoogleMapsBtn = document.getElementById('openGoogleMapsBtn');
+        const mapPanel = document.getElementById('mapPanel');
+        const mapSearchInput = document.getElementById('mapSearchInput');
+        const mapSearchBtn = document.getElementById('mapSearchBtn');
+        const mapSearchResults = document.getElementById('mapSearchResults');
+        const mapPickInfo = document.getElementById('mapPickInfo');
+        const mapUseBtn = document.getElementById('mapUseBtn');
 
         let photoBatch = [];
         let selectedIndex = -1;
@@ -384,6 +426,7 @@
         let previewStatTimeout = null;
         let currentPosition = 'bottom-left';
         let formGps = null; // koordinat yang dipilih lewat form manual {lat, lon}
+        let leafletMap = null, leafletMarker = null, mapPick = null, leafletLoading = null;
 
         let globalBatchOverride = {
             timeStr: '',
@@ -641,21 +684,6 @@
                 }
             }
 
-            const data = await fetchJson(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=id`);
-            if (data) {
-                const locality = data.locality || '';
-                const city = data.city || '';
-                const province = data.principalSubdivision || '';
-                const stateZip = [province, data.postcode].filter(Boolean).join(' ');
-                const parts = [...new Set([city, stateZip].filter(Boolean))];
-                if (data.countryCode && data.countryCode !== 'ID' && data.countryName) parts.push(data.countryName);
-                const result = { line1: locality ? `${locality},` : '', line2: parts.join(', ') };
-                if (result.line1 || result.line2) {
-                    geocodeCache.set(key, result);
-                    return result;
-                }
-            }
-
             // Gagal: jangan di-cache agar bisa dicoba lagi nanti
             return { line1: `GPS: ${lat.toFixed(6)}, ${lon.toFixed(6)}`, line2: '' };
         }
@@ -769,6 +797,7 @@
                     origLoc1: initialLoc1,
                     origLoc2: initialLoc2,
                     hasGps: hasGps,
+                    gps: exifResult.gps || null,
 
                     customEdit: null,
                     processedBlob: null
@@ -822,7 +851,7 @@
 
                 processAllBtn.disabled = true;
                 processAllBtn.className = "w-full bg-slate-900/40 border border-slate-700/80 text-slate-500 font-medium py-2 px-3 rounded-lg cursor-not-allowed transition flex items-center justify-center gap-2 text-xs opacity-50";
-                processText.innerText = "Terapkan Cap Waktu & Kompres";
+                processText.innerText = removeTimestampToggle.checked ? "Kompres Foto" : "Terapkan Cap Waktu & Kompres";
 
                 placeholderText.classList.remove('hidden');
                 canvas.classList.add('hidden');
@@ -838,13 +867,13 @@
                 mainDownloadBtn.disabled = false;
                 mainDownloadBtn.className = "w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold py-3.5 px-4 rounded-xl transition flex items-center justify-center gap-2 shadow-lg cursor-pointer transform hover:-translate-y-0.5";
                 mainDownloadIcon.innerText = "⬇️";
-                mainDownloadText.innerText = "Unduh Foto Ber-Timestamp (.JPG)";
+                mainDownloadText.innerText = removeTimestampToggle.checked ? "Unduh Foto Terkompres (.JPG)" : "Unduh Foto Ber-Timestamp (.JPG)";
 
                 downloadCurrentSingleBtn.classList.add('hidden');
 
                 processAllBtn.disabled = false;
                 processAllBtn.className = "w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-medium py-2 px-3 rounded-lg cursor-pointer transition flex items-center justify-center gap-2 text-xs";
-                processText.innerText = "Terapkan Cap Waktu & Kompres Foto";
+                processText.innerText = removeTimestampToggle.checked ? "Kompres Foto" : "Terapkan Cap Waktu & Kompres Foto";
 
             } else {
                 batchStats.classList.remove('hidden');
@@ -887,6 +916,7 @@
             formGps = g || null;
             coordInput.value = formGps ? `${formGps.lat.toFixed(6)}, ${formGps.lon.toFixed(6)}` : '';
             coordStatus.textContent = '';
+            if (leafletMap && formGps) moveMapTo(formGps.lat, formGps.lon);
         }
 
         function clearInputs() {
@@ -1046,6 +1076,9 @@
             targetCanvas.height = h;
 
             ctx.drawImage(img, 0, 0, w, h);
+
+            // Mode kompres saja: tidak ada cap waktu yang digambar
+            if (removeTimestampToggle.checked) return;
 
             const baseScale = targetCanvas.width / 1080;
             const sizeMultiplier = (sizePercent / 100) * 0.65;
@@ -1451,6 +1484,15 @@
             input.addEventListener('input', handleManualInputUpdate);
         });
 
+        removeTimestampToggle.addEventListener('change', () => {
+            const off = removeTimestampToggle.checked;
+            stampOptions.classList.toggle('opacity-40', off);
+            stampOptions.classList.toggle('pointer-events-none', off);
+            photoBatch.forEach(item => item.processedBlob = null);
+            updateBatchUI();
+            renderCurrentPreview();
+        });
+
         sizeSlider.addEventListener('input', (e) => {
             const val = e.target.value;
             sizeValueDisplay.innerText = `${val}%`;
@@ -1614,15 +1656,168 @@
             }
         });
 
+        // Menerima: "-8.65, 115.21" | "8°39'00.0"S 115°13'00.0"E" | URL Google Maps (@lat,lon / !3d!4d / ?q=lat,lon)
         function parseCoordinates(text) {
-            const m = /(-?\d{1,3}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)/.exec(String(text || '').replace(/[°]/g, ''));
-            if (!m) return null;
-            const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
-            return isValidGps(lat, lon) ? { lat, lon } : null;
+            const raw = String(text || '').replace(/[\u2212\u2013]/g, '-').trim();
+            if (!raw) return null;
+            const ok = (lat, lon) => isValidGps(lat, lon) ? { lat, lon } : null;
+            let m;
+
+            m = /(\d{1,3})\s*°\s*(\d{1,2})\s*['′’]\s*(\d{1,2}(?:\.\d+)?)\s*["″”]?\s*([NSns])[\s,;]*(\d{1,3})\s*°\s*(\d{1,2})\s*['′’]\s*(\d{1,2}(?:\.\d+)?)\s*["″”]?\s*([EWew])/.exec(raw);
+            if (m) {
+                const lat = (+m[1] + m[2] / 60 + m[3] / 3600) * (/s/i.test(m[4]) ? -1 : 1);
+                const lon = (+m[5] + m[6] / 60 + m[7] / 3600) * (/w/i.test(m[8]) ? -1 : 1);
+                return ok(lat, lon);
+            }
+
+            if (/https?:\/\/|google\./i.test(raw)) {
+                const pats = [
+                    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+                    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+                    /[?&](?:q|ll|query|destination|center)=(-?\d+(?:\.\d+)?)(?:,|%2C)(-?\d+(?:\.\d+)?)/i
+                ];
+                for (const pat of pats) {
+                    const mm = pat.exec(raw);
+                    if (mm) { const c = ok(+mm[1], +mm[2]); if (c) return c; }
+                }
+                return null;
+            }
+
+            m = /(-?\d{1,3}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)/.exec(raw.replace(/°/g, ''));
+            return m ? ok(parseFloat(m[1]), parseFloat(m[2])) : null;
         }
+
+        // ---------- Peta pemilih titik (Leaflet + OpenStreetMap, gratis tanpa API key) ----------
+        function loadLeaflet() {
+            if (window.L) return Promise.resolve();
+            if (leafletLoading) return leafletLoading;
+            leafletLoading = new Promise((resolve, reject) => {
+                const css = document.createElement('link');
+                css.rel = 'stylesheet';
+                css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css';
+                document.head.appendChild(css);
+                const sc = document.createElement('script');
+                sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js';
+                sc.onload = resolve;
+                sc.onerror = () => { leafletLoading = null; reject(new Error('Leaflet gagal dimuat')); };
+                document.head.appendChild(sc);
+            });
+            return leafletLoading;
+        }
+
+        function initMap() {
+            leafletMap = L.map('mapCanvas', { worldCopyJump: true }).setView([-2.5, 118], 4);
+            const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+            const osmHot = L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: '© OpenStreetMap, tiles OSM France' });
+            osm.addTo(leafletMap);
+            L.control.layers({ 'Peta Jalan (OSM)': osm, 'Peta Jalan (OSM Prancis)': osmHot }).addTo(leafletMap);
+
+            // OSM bisa menolak permintaan tanpa Referer (mis. file dibuka langsung): otomatis beralih ke OSM Prancis
+            let tileErrors = 0;
+            osm.on('tileerror', () => {
+                if (++tileErrors === 3 && leafletMap.hasLayer(osm)) {
+                    leafletMap.removeLayer(osm);
+                    osmHot.addTo(leafletMap);
+                    mapPickInfo.textContent = 'Peta OSM tidak dapat dimuat, beralih ke OSM Prancis.';
+                }
+            });
+
+            leafletMap.on('click', (e) => { const ll = e.latlng.wrap(); placeMarker(ll.lat, ll.lng); });
+        }
+
+        function placeMarker(lat, lon) {
+            lat = +lat.toFixed(6); lon = +lon.toFixed(6);
+            mapPick = { lat, lon };
+            if (!leafletMarker) {
+                leafletMarker = L.marker([lat, lon], { draggable: true }).addTo(leafletMap);
+                leafletMarker.on('dragend', () => { const ll = leafletMarker.getLatLng().wrap(); placeMarker(ll.lat, ll.lng); });
+            } else {
+                leafletMarker.setLatLng([lat, lon]);
+            }
+            mapPickInfo.textContent = `Titik terpilih: ${lat.toFixed(6)}, ${lon.toFixed(6)}. Klik "Gunakan Titik Ini" untuk memakainya.`;
+            mapUseBtn.disabled = false;
+        }
+
+        function moveMapTo(lat, lon) {
+            if (!leafletMap) return;
+            placeMarker(lat, lon);
+            leafletMap.setView([lat, lon], Math.max(leafletMap.getZoom(), 16));
+        }
+
+        async function toggleMapPanel() {
+            if (!mapPanel.classList.contains('hidden')) {
+                mapPanel.classList.add('hidden');
+                openMapBtn.textContent = '🗺️ Pilih di Peta';
+                return;
+            }
+            mapPanel.classList.remove('hidden');
+            openMapBtn.textContent = '✖ Tutup Peta';
+            mapPickInfo.textContent = 'Memuat peta...';
+            try {
+                await loadLeaflet();
+            } catch (e) {
+                mapPickInfo.textContent = 'Gagal memuat peta. Periksa koneksi internet, atau gunakan tombol Buka Google Maps.';
+                return;
+            }
+            if (!leafletMap) initMap();
+            mapPickInfo.textContent = 'Klik peta atau geser pin untuk memilih titik.';
+            leafletMap.invalidateSize();
+            const cur = formGps || (photoBatch[selectedIndex] && photoBatch[selectedIndex].gps);
+            if (cur) moveMapTo(cur.lat, cur.lon);
+        }
+
+        async function mapSearch() {
+            const q = mapSearchInput.value.trim();
+            if (!q || !leafletMap) return;
+            const c = parseCoordinates(q);
+            if (c) { moveMapTo(c.lat, c.lon); mapSearchResults.classList.add('hidden'); return; }
+
+            mapPickInfo.textContent = 'Mencari...';
+            const data = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=id&q=${encodeURIComponent(q)}`);
+            mapSearchResults.innerHTML = '';
+            if (!data || !data.length) {
+                mapPickInfo.textContent = 'Tempat tidak ditemukan. Coba kata kunci lain.';
+                mapSearchResults.classList.add('hidden');
+                return;
+            }
+            data.forEach(r => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'w-full text-left text-[11px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 truncate';
+                btn.textContent = r.display_name;
+                btn.addEventListener('click', () => {
+                    moveMapTo(parseFloat(r.lat), parseFloat(r.lon));
+                    mapSearchResults.classList.add('hidden');
+                });
+                mapSearchResults.appendChild(btn);
+            });
+            mapSearchResults.classList.remove('hidden');
+            mapPickInfo.textContent = 'Pilih salah satu hasil pencarian di atas.';
+        }
+
+        openMapBtn.addEventListener('click', toggleMapPanel);
+        mapSearchBtn.addEventListener('click', mapSearch);
+        mapSearchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); mapSearch(); } });
+        mapUseBtn.addEventListener('click', () => {
+            if (mapPick) applyCoordinates(mapPick.lat, mapPick.lon, 'Dipilih dari peta.');
+        });
+
+        openGoogleMapsBtn.addEventListener('click', () => {
+            const c = formGps || mapPick || (photoBatch[selectedIndex] && photoBatch[selectedIndex].gps);
+            const url = c ? `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}` : 'https://www.google.com/maps';
+            window.open(url, '_blank', 'noopener');
+            coordStatus.textContent = 'Di Google Maps: klik kanan pada titik lalu klik angka koordinat untuk menyalin (atau salin URL halaman), tempel di kolom koordinat di atas.';
+        });
+
+        // Tempel koordinat/URL Google Maps: langsung diproses
+        coordInput.addEventListener('paste', () => setTimeout(() => {
+            if (parseCoordinates(coordInput.value)) searchCoordBtn.click();
+        }, 0));
 
         async function applyCoordinates(lat, lon, note = '') {
             formGps = { lat, lon };
+            if (leafletMap) moveMapTo(lat, lon);
+            handleManualInputUpdate(); // simpan koordinat sekarang juga (jangan menunggu pencarian alamat)
             coordInput.value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
             coordStatus.textContent = 'Mencari alamat...';
             const addr = await fetchAddressFromCoords(lat, lon);
@@ -1636,7 +1831,9 @@
         searchCoordBtn.addEventListener('click', () => {
             const c = parseCoordinates(coordInput.value);
             if (!c) {
-                coordStatus.textContent = 'Format koordinat tidak valid. Contoh: -8.650000, 115.216667 (lintang, bujur).';
+                coordStatus.textContent = /goo\.gl|maps\.app/i.test(coordInput.value)
+                    ? 'Link pendek Google Maps tidak bisa dibaca langsung. Buka linknya, lalu salin URL panjang di address bar atau koordinatnya.'
+                    : 'Format koordinat tidak valid. Contoh: -8.650000, 115.216667 (lintang, bujur), format derajat-menit-detik, atau URL Google Maps.';
                 return;
             }
             applyCoordinates(c.lat, c.lon);
