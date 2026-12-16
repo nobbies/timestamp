@@ -69,7 +69,8 @@
                         <span class="text-3xl mb-1 group-hover:scale-110 transition-transform">📂</span>
                         <span class="text-sm font-medium text-blue-400 group-hover:text-amber-300 text-center">Klik atau Drag & Drop Foto ke Sini</span>
                         <span class="text-xs text-slate-400 mt-1 text-center">Bisa 1 foto atau pilih banyak foto sekaligus</span>
-                        <input type="file" id="uploadImages" accept="image/*, .jpg, .jpeg, .png, .webp, .heic" multiple class="hidden">
+                        <span class="text-[10px] text-slate-500 mt-1 text-center">Format: JPG, PNG, WebP, HEIC/HEIF (iPhone), AVIF, GIF, BMP</span>
+                        <input type="file" id="uploadImages" accept="image/*, .jpg, .jpeg, .png, .webp, .heic, .heif, .hif, .avif, .gif, .bmp" multiple class="hidden">
                     </label>
                     <label class="cursor-pointer flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-xs font-semibold transition">
                         <span>📁</span> Pilih lewat File Manager (disarankan di Android, menjaga GPS)
@@ -459,7 +460,7 @@
         function isImageFile(file) {
             if (!file) return false;
             if (file.type && file.type.startsWith('image/')) return true;
-            return /\.(jpe?g|png|webp|bmp|gif|heic|tiff?)$/i.test(file.name);
+            return /\.(jpe?g|png|webp|bmp|gif|heic|heif|hif|avif|tiff?)$/i.test(file.name);
         }
 
         function convertDMSToDD(dms, ref) {
@@ -535,6 +536,225 @@
         }
 
         // Ekstraksi EXIF & Validasi Ketat Koordinat GPS (Cegah Samudra Atlantik)
+        // ---------- Dukungan banyak format: HEIC/HEIF, AVIF, WebP, PNG, GIF, BMP ----------
+        // Pustaka konversi HEIC (heic2any, MIT, gratis) hanya dimuat jika dibutuhkan.
+        const HEIC2ANY_URLS = [
+            'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js',
+            'https://unpkg.com/heic2any@0.0.4/dist/heic2any.min.js'
+        ];
+        let heicLoading = null;
+
+        function loadScriptOnce(urls) {
+            if (typeof heic2any === 'function') return Promise.resolve();
+            if (heicLoading) return heicLoading;
+            heicLoading = (async () => {
+                for (const url of urls) {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            const sc = document.createElement('script');
+                            sc.src = url;
+                            sc.onload = resolve;
+                            sc.onerror = () => { sc.remove(); reject(new Error('gagal memuat ' + url)); };
+                            document.head.appendChild(sc);
+                        });
+                        if (typeof heic2any === 'function') return;
+                    } catch (e) { /* coba URL berikutnya */ }
+                }
+                heicLoading = null;
+                throw new Error('Konverter HEIC gagal dimuat (periksa koneksi internet)');
+            })();
+            return heicLoading;
+        }
+
+        // Browser yang tidak bisa membuka HEIC (Chrome, Firefox, Edge) dibantu heic2any.
+        // Catatan: heic2any membuang metadata, sehingga EXIF dibaca sendiri dari kontainer HEIC.
+        async function convertHeicToJpeg(file) {
+            await loadScriptOnce(HEIC2ANY_URLS);
+            const out = await heic2any({ blob: file, toType: 'image/jpeg', quality: 1 });
+            return Array.isArray(out) ? out[0] : out;
+        }
+
+        function asciiAt(u8, off, len) {
+            let s = '';
+            for (let i = 0; i < len && off + i < u8.length; i++) s += String.fromCharCode(u8[off + i]);
+            return s;
+        }
+
+        function bytesToBinary(u8) {
+            let s = '';
+            const CH = 0x8000;
+            for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+            return s;
+        }
+
+        function sniffFormat(u8) {
+            if (u8[0] === 0xFF && u8[1] === 0xD8) return 'jpeg';
+            if (u8[0] === 0x89 && asciiAt(u8, 1, 3) === 'PNG') return 'png';
+            if (asciiAt(u8, 0, 4) === 'RIFF' && asciiAt(u8, 8, 4) === 'WEBP') return 'webp';
+            if (asciiAt(u8, 0, 3) === 'GIF') return 'gif';
+            if (asciiAt(u8, 0, 2) === 'BM') return 'bmp';
+            if (asciiAt(u8, 4, 4) === 'ftyp') {
+                const head = asciiAt(u8, 8, 56);
+                if (/^(avif|avis)/.test(head)) return 'avif';
+                if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)/.test(head)) {
+                    return /avif|avis/.test(head) ? 'avif' : 'heic';
+                }
+            }
+            return 'unknown';
+        }
+
+        // ISO BMFF (HEIC/HEIF/AVIF): daftar box pada rentang [start, end)
+        function parseIsoBoxes(dv, start, end) {
+            const out = [];
+            let p = start;
+            while (p + 8 <= end) {
+                let size = dv.getUint32(p);
+                const type = String.fromCharCode(dv.getUint8(p + 4), dv.getUint8(p + 5), dv.getUint8(p + 6), dv.getUint8(p + 7));
+                let hdr = 8;
+                if (size === 1) {
+                    if (p + 16 > end) break;
+                    size = dv.getUint32(p + 8) * 4294967296 + dv.getUint32(p + 12);
+                    hdr = 16;
+                } else if (size === 0) {
+                    size = end - p;
+                }
+                if (size < hdr || p + size > end) break;
+                out.push({ type, start: p, hdr, end: p + size });
+                p += size;
+            }
+            return out;
+        }
+
+        // Cari item bertipe 'Exif' pada meta (iinf + iloc) lalu ambil data TIFF-nya.
+        function exifTiffFromBmff(u8) {
+            const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            const meta = parseIsoBoxes(dv, 0, u8.length).find(b => b.type === 'meta');
+            if (!meta) return null;
+            const kids = parseIsoBoxes(dv, meta.start + meta.hdr + 4, meta.end); // meta = FullBox (4 byte versi/flag)
+            const iinf = kids.find(b => b.type === 'iinf');
+            const iloc = kids.find(b => b.type === 'iloc');
+            if (!iinf || !iloc) return null;
+
+            let p = iinf.start + iinf.hdr;
+            const iinfVer = dv.getUint8(p);
+            p += 4;
+            p += iinfVer === 0 ? 2 : 4; // entry_count
+            let exifId = null;
+            for (const b of parseIsoBoxes(dv, p, iinf.end)) {
+                if (b.type !== 'infe') continue;
+                let q = b.start + b.hdr;
+                const v = dv.getUint8(q);
+                q += 4;
+                if (v < 2) continue;
+                let id;
+                if (v === 2) { id = dv.getUint16(q); q += 2; } else { id = dv.getUint32(q); q += 4; }
+                q += 2; // item_protection_index
+                if (asciiAt(u8, q, 4) === 'Exif') { exifId = id; break; }
+            }
+            if (exifId === null) return null;
+
+            let q = iloc.start + iloc.hdr;
+            const lv = dv.getUint8(q);
+            q += 4;
+            const sz1 = dv.getUint8(q++);
+            const offSize = sz1 >> 4, lenSize = sz1 & 15;
+            const sz2 = dv.getUint8(q++);
+            const baseSize = sz2 >> 4;
+            const idxSize = (lv === 1 || lv === 2) ? (sz2 & 15) : 0;
+            let itemCount;
+            if (lv < 2) { itemCount = dv.getUint16(q); q += 2; } else { itemCount = dv.getUint32(q); q += 4; }
+            const rd = (n) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + dv.getUint8(q++); return v; };
+
+            for (let i = 0; i < itemCount; i++) {
+                let id;
+                if (lv < 2) { id = dv.getUint16(q); q += 2; } else { id = dv.getUint32(q); q += 4; }
+                let method = 0;
+                if (lv === 1 || lv === 2) { method = dv.getUint16(q) & 15; q += 2; }
+                q += 2; // data_reference_index
+                const base = rd(baseSize);
+                const extentCount = dv.getUint16(q);
+                q += 2;
+                const parts = [];
+                for (let e = 0; e < extentCount; e++) {
+                    if (idxSize > 0) rd(idxSize);
+                    const eo = rd(offSize);
+                    const el = rd(lenSize);
+                    parts.push(u8.subarray(base + eo, base + eo + el));
+                }
+                if (id === exifId) {
+                    if (method !== 0 || parts.length === 0) return null;
+                    let payload;
+                    if (parts.length === 1) {
+                        payload = parts[0];
+                    } else {
+                        payload = new Uint8Array(parts.reduce((n, a) => n + a.length, 0));
+                        let o = 0;
+                        parts.forEach(a => { payload.set(a, o); o += a.length; });
+                    }
+                    if (payload.length < 12) return null;
+                    // 4 byte pertama = offset ke header TIFF (melewati prefiks "Exif\0\0" jika ada)
+                    const skip = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0);
+                    return findTiff(payload, 4 + skip);
+                }
+            }
+            return null;
+        }
+
+        // Kembalikan data mulai dari header TIFF ("II*\0" atau "MM\0*"); cari terdekat jika offset meleset.
+        function findTiff(u8, from = 0) {
+            const isTiffAt = (i) => (u8[i] === 0x49 && u8[i + 1] === 0x49 && u8[i + 2] === 0x2A && u8[i + 3] === 0x00) ||
+                                    (u8[i] === 0x4D && u8[i + 1] === 0x4D && u8[i + 2] === 0x00 && u8[i + 3] === 0x2A);
+            if (from >= 0 && from + 8 <= u8.length && isTiffAt(from)) return u8.subarray(from);
+            for (let i = 0; i + 8 <= Math.min(u8.length, 64); i++) if (isTiffAt(i)) return u8.subarray(i);
+            return null;
+        }
+
+        function exifTiffFromPng(u8) {
+            const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            let p = 8;
+            while (p + 12 <= u8.length) {
+                const len = dv.getUint32(p);
+                const type = asciiAt(u8, p + 4, 4);
+                if (type === 'eXIf') return findTiff(u8.subarray(p + 8, p + 8 + len));
+                if (type === 'IEND') break;
+                p += 12 + len;
+            }
+            return null;
+        }
+
+        function exifTiffFromWebp(u8) {
+            const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            let p = 12;
+            while (p + 8 <= u8.length) {
+                const type = asciiAt(u8, p, 4);
+                const len = dv.getUint32(p + 4, true);
+                if (type === 'EXIF') return findTiff(u8.subarray(p + 8, p + 8 + len));
+                p += 8 + len + (len & 1);
+            }
+            return null;
+        }
+
+        // Untuk HEIC/AVIF/PNG/WebP: baca EXIF dari kontainer, lalu tanggal & GPS dari EXIF tersebut.
+        async function extractExifFromContainer(file, fmt) {
+            const empty = { dateObj: null, gps: null, exifBinary: null };
+            try {
+                const u8 = new Uint8Array(await file.arrayBuffer());
+                let tiff = null;
+                if (fmt === 'heic' || fmt === 'avif') tiff = exifTiffFromBmff(u8);
+                else if (fmt === 'png') tiff = exifTiffFromPng(u8);
+                else if (fmt === 'webp') tiff = exifTiffFromWebp(u8);
+                if (!tiff) return empty;
+
+                const exifBinary = piexif.load('Exif\x00\x00' + bytesToBinary(tiff));
+                const raw = (exifBinary["Exif"] && (exifBinary["Exif"][piexif.ExifIFD.DateTimeOriginal] || exifBinary["Exif"][piexif.ExifIFD.DateTimeDigitized])) ||
+                            (exifBinary["0th"] && exifBinary["0th"][piexif.ImageIFD.DateTime]);
+                return { dateObj: parseExifDate(raw), gps: gpsFromPiexif(exifBinary), exifBinary };
+            } catch (e) {
+                console.error('Gagal membaca EXIF dari ' + fmt + ':', e);
+                return empty;
+            }
+        }
+
         function extractExifData(file) {
             return new Promise((resolve) => {
                 let finished = false;
@@ -754,13 +974,35 @@
                 progressBar.style.width = `${pct}%`;
                 progressPercent.innerText = `${pct}%`;
 
-                const exifResult = await extractExifData(file);
-                const blobUrl = URL.createObjectURL(file);
-                const img = await loadImageAsync(blobUrl);
+                const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+                const fmt = sniffFormat(head);
+                const exifResult = (fmt === 'jpeg' || fmt === 'unknown')
+                    ? await extractExifData(file)               // jalur JPEG (exif-js + piexif)
+                    : await extractExifFromContainer(file, fmt); // HEIC, AVIF, PNG, WebP
+
+                // Coba dekode langsung oleh browser (Safari bisa HEIC; semua browser modern bisa AVIF/WebP/PNG)
+                let blobUrl = URL.createObjectURL(file);
+                let img = await loadImageAsync(blobUrl);
+                let failReason = 'format tidak didukung browser';
+
+                // HEIC di Chrome/Firefox/Edge: konversi dengan heic2any
+                if (!img && fmt === 'heic') {
+                    URL.revokeObjectURL(blobUrl);
+                    progressText.innerText = `Mengonversi HEIC (${i + 1}/${totalToLoad}): ${file.name}`;
+                    await new Promise(r => setTimeout(r, 30)); // beri waktu UI menampilkan progres
+                    try {
+                        const jpeg = await convertHeicToJpeg(file);
+                        blobUrl = URL.createObjectURL(jpeg);
+                        img = await loadImageAsync(blobUrl);
+                    } catch (e) {
+                        console.error('Konversi HEIC gagal:', e);
+                        failReason = (e && e.message && /dimuat/.test(e.message)) ? 'konverter HEIC gagal dimuat, periksa koneksi' : 'konversi HEIC gagal';
+                    }
+                }
 
                 if (!img) {
                     URL.revokeObjectURL(blobUrl);
-                    failedNames.push(file.name);
+                    failedNames.push(`${file.name} (${failReason})`);
                     continue;
                 }
 
@@ -1075,6 +1317,8 @@
             targetCanvas.width = w;
             targetCanvas.height = h;
 
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
             ctx.drawImage(img, 0, 0, w, h);
 
             // Mode kompres saja: tidak ada cap waktu yang digambar
